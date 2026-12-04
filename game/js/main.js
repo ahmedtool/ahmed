@@ -50,7 +50,7 @@ function loadSave() {
   try { const s = JSON.parse(localStorage.getItem(SAVE_KEY)); if (s) return s; } catch (e) {}
   return { next: 0, money: 250, smg: false, packages: [] };
 }
-function writeSave() { save.money = Math.floor(money); localStorage.setItem(SAVE_KEY, JSON.stringify(save)); }
+function writeSave() { save.money = Math.floor(money); try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) {} }
 
 let money = save.money;
 let wanted = 0, wantedUnseen = 0, bustT = 0;
@@ -1108,8 +1108,14 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyP') pause();
 });
 addEventListener('keyup', (e) => { keys[e.code] = false; });
+let lockFailed = false;
+function lockPointer() {
+  try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { lockFailed = true; }); } catch (e) { lockFailed = true; }
+}
+document.addEventListener('pointerlockerror', () => { lockFailed = true; });
 addEventListener('mousemove', (e) => {
-  if (document.pointerLockElement !== canvas) return;
+  // بدون قفل المؤشر: حرّك الكاميرا بالسحب
+  if (document.pointerLockElement !== canvas && !(lockFailed && e.buttons && state === 'playing')) return;
   camYaw -= e.movementX * 0.0026;
   camPitch = clamp(camPitch + e.movementY * 0.0022, -0.35, 1.1);
   lastMouseMove = performance.now();
@@ -1117,7 +1123,7 @@ addEventListener('mousemove', (e) => {
 canvas.addEventListener('mousedown', (e) => {
   if (state === 'card') { closeCard(); return; }
   if (state !== 'playing') return;
-  if (document.pointerLockElement !== canvas) { canvas.requestPointerLock(); return; }
+  if (document.pointerLockElement !== canvas && !lockFailed) { lockPointer(); return; }
   if (e.button === 0) mouseDown = true;
   if (e.button === 2) rightDown = true;
 });
@@ -1141,13 +1147,15 @@ function resume() {
   $('menu').classList.add('hidden');
   state = 'playing';
   initAudio(); if (actx && actx.state === 'suspended') actx.resume();
-  canvas.requestPointerLock();
+  lockPointer();
 }
 $('resumeBtn').onclick = resume;
 $('startBtn').onclick = () => { resume(); if (save.next === 0) toast('اذهب إلى العلامة الصفراء على الخريطة لبدء القصة'); };
+let resetArmed = false;
 $('resetBtn').onclick = () => {
-  if (!confirm('مسح التقدّم والبدء من جديد؟')) return;
-  localStorage.removeItem(SAVE_KEY); location.reload();
+  if (!resetArmed) { resetArmed = true; $('resetBtn').textContent = 'متأكد؟ اضغط مرة ثانية'; return; }
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+  location.reload();
 };
 $('startBtn').textContent = save.next > 0 || save.packages.length ? 'متابعة اللعب' : 'ابدأ اللعب';
 $('menuProgress').textContent = save.next > 0 ? `التقدّم: ${save.next} / ${MISSIONS.length} مهام` : '';
