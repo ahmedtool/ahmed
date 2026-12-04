@@ -61,6 +61,7 @@ const keys = {};
 let mouseDown = false, rightDown = false, lastMouseMove = 0;
 let camYaw = Math.PI, camPitch = 0.22;
 let weapon = 'pistol';
+let holstered = false;   // السلاح مخفي؟
 let mission = null;
 let beaconArmed = true;
 
@@ -684,7 +685,7 @@ function updatePlayer(dt) {
   const r = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
   const fx = Math.sin(camYaw), fz = Math.cos(camYaw), rx = -fz, rz = fx;
   _move.set(fx * f + rx * r, 0, fz * f + rz * r);
-  const aiming = rightDown || mouseDown || player.aimT > 0;
+  const aiming = !holstered && (rightDown || mouseDown || player.aimT > 0);
   let sp = 0;
   if (_move.lengthSq() > 0) {
     _move.normalize();
@@ -708,7 +709,7 @@ function updatePlayer(dt) {
   }
   player.moveSpeed = sp;
   player.aiming = aiming;
-  if (mouseDown && player.shootCd <= 0 && state === 'playing') shoot();
+  if (!holstered && mouseDown && player.shootCd <= 0 && state === 'playing') shoot();
 }
 
 function wasted() {
@@ -960,7 +961,7 @@ function updateCamera(dt) {
     }
     dist = 9 + Math.abs(c.speed) * 0.07 + (c.type === 'van' ? 2 : 0); height = 1.6;
   } else {
-    const aiming = rightDown || mouseDown || player.aimT > 0;
+    const aiming = !holstered && (rightDown || mouseDown || player.aimT > 0);
     dist = aiming ? 3.4 : 5.2; height = 1.65 + groundY(target.x, target.z); shoulder = aiming ? 0.75 : 0.35;
   }
   camDistNow += (dist - camDistNow) * Math.min(1, dt * 6);
@@ -1030,8 +1031,8 @@ function updateHUD(dt) {
     hud.speed.textContent = Math.round(Math.abs(player.car.speed) * 3.6) + ' كم/س';
   }
   hud.speed.style.display = player.car ? 'block' : 'none';
-  hud.crosshair.style.display = !player.car && state === 'playing' ? 'block' : 'none';
-  hud.weapon.textContent = player.car ? '' : (weapon === 'smg' ? 'رشّاش' : 'مسدّس');
+  hud.crosshair.style.display = !player.car && !holstered && state === 'playing' ? 'block' : 'none';
+  hud.weapon.textContent = player.car ? '' : (holstered ? 'بدون سلاح (X)' : (weapon === 'smg' ? 'رشّاش' : 'مسدّس'));
   hud.hint.textContent = mission ? mission.hint || '' : '';
   if (mission && mission.timerOn) { hud.timer.style.display = 'block'; const t = Math.max(0, mission.timer); hud.timer.textContent = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`; hud.timer.classList.toggle('low', t < 15); }
   else hud.timer.style.display = 'none';
@@ -1111,7 +1112,8 @@ addEventListener('keydown', (e) => {
   if (state === 'card' && (e.code === 'Enter' || e.code === 'Space')) { closeCard(); return; }
   if (state !== 'playing') return;
   if (e.code === 'KeyF' || e.code === 'Enter') enterExit();
-  if (e.code === 'KeyQ' && save.smg) { weapon = weapon === 'smg' ? 'pistol' : 'smg'; toast(weapon === 'smg' ? 'رشّاش' : 'مسدّس'); }
+  if (e.code === 'KeyX') { holstered = !holstered; player.aimT = 0; toast(holstered ? 'أخفيت السلاح' : 'أخرجت السلاح'); }
+  if (e.code === 'KeyQ' && save.smg) { holstered = false; weapon = weapon === 'smg' ? 'pistol' : 'smg'; toast(weapon === 'smg' ? 'رشّاش' : 'مسدّس'); }
   if (e.code === 'KeyH') $('help').classList.toggle('hidden');
   if (e.code === 'KeyP') pause();
 });
@@ -1191,6 +1193,7 @@ function loop() {
   const gy = groundY(player.pos.x, player.pos.z);
   player.parts.group.position.set(player.pos.x, gy, player.pos.z);
   player.parts.group.rotation.y = player.facing;
+  if (player.parts.gun) player.parts.gun.visible = !holstered;
   if (state === 'playing') animatePed(player, dt);
   if (player.dead && !player.car) { player.parts.body.rotation.x = Math.min(Math.PI / 2, player.parts.body.rotation.x + dt * 5); }
   // المؤثرات
