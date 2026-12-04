@@ -9,6 +9,7 @@ export const CAR_TYPES = {
   sports: { name: 'رياضية',   len: 4.5, wid: 2.0, h: 0.55, cab: 0.5, max: 48, acc: 22, turn: 2.5, hp: 85,  colors: [0xe74c3c, 0xf1c40f, 0x2ecc71, 0x8e44ad] },
   van:    { name: 'فان',      len: 5.2, wid: 2.2, h: 1.6, cab: 0,    max: 26, acc: 10, turn: 1.6, hp: 160, colors: [0xffffff, 0xd5d8dc, 0x2874a6] },
   police: { name: 'شرطة',     len: 4.6, wid: 2.05, h: 0.75, cab: 0.62, max: 42, acc: 18, turn: 2.2, hp: 130, colors: [0xffffff] },
+  taxi:   { name: 'تاكسي',    len: 4.6, wid: 1.9, h: 0.7, cab: 0.62, max: 34, acc: 14, turn: 2.1, hp: 110, colors: [0xffffff] },
   gang:   { name: 'سيدان',    len: 4.4, wid: 2.0, h: 0.7, cab: 0.62, max: 40, acc: 16, turn: 2.1, hp: 120, colors: [0x111111] },
 };
 
@@ -59,10 +60,74 @@ export function makeCarMesh(typeKey, color) {
   return { group: g, lightbar };
 }
 
+// ---------- مجسّمات السيارات الحقيقية (سيدان / شرطة / تاكسي) ----------
+const MODEL_OF = { sedan: 'Car', gang: 'Car', police: 'Police', taxi: 'Taxi' };
+const carTemplates = {};
+export async function loadCarModels(url) {
+  const j = await (await fetch(url)).json();
+  const bin = atob(j.data), buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  const gltf = await new Promise((res, rej) => new GLTFLoader().parse(buf.buffer, '', res, rej));
+  for (const name of ['Car', 'Police', 'Taxi']) {
+    const t = gltf.scene.getObjectByName(name);
+    if (!t) continue;
+    t.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+        m.roughness = m.name === 'Glass' ? 0.15 : 0.55; m.metalness = m.name === 'Glass' ? 0.4 : 0.1;
+        if (m.name === 'Car_LightForward') { m.emissive.setHex(0xfff3d0); m.emissiveIntensity = 0.8; }
+        if (m.name === 'Car_stopLight') { m.emissive.setHex(0xff2020); m.emissiveIntensity = 0.6; }
+      }
+    });
+    const box = new THREE.Box3().setFromObject(t);
+    carTemplates[name] = { obj: t, len: box.max.z - box.min.z, minY: box.min.y };
+  }
+  return Object.keys(carTemplates).length;
+}
+export const hasCarModel = (type) => !!carTemplates[MODEL_OF[type]];
+
+function makeModelCar(typeKey, color) {
+  const T = CAR_TYPES[typeKey], tpl = carTemplates[MODEL_OF[typeKey]];
+  const group = new THREE.Group();
+  const model = tpl.obj.clone(true);
+  const sc = T.len / tpl.len;
+  model.scale.setScalar(sc); model.position.y = -tpl.minY * sc;
+  group.add(model);
+  const wheels = [], front = [];
+  let red = null, blue = null, body = null;
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    if (/wheel/i.test(o.name)) { o.rotation.order = 'YXZ'; wheels.push(o); if (/F[LR]$/.test(o.name)) front.push(o); }
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const out = mats.map((m) => {
+      if (m.name === 'Car_base_color' && typeKey !== 'taxi') { body = body || Object.assign(m.clone(), { color: new THREE.Color(color) }); return body; }
+      if (m.name === 'Police_light_red') { red = red || new THREE.MeshBasicMaterial({ color: 0x551111 }); return red; }
+      if (m.name === 'Police_light_blue') { blue = blue || new THREE.MeshBasicMaterial({ color: 0x111155 }); return blue; }
+      return m;
+    });
+    o.material = Array.isArray(o.material) ? out : out[0];
+  });
+  const lightbar = red && blue ? { red: { material: red }, blue: { material: blue } } : null;
+  return { group, lightbar, wheels, front };
+}
+
+export function upgradeCarMesh(car, scene) {
+  if (car.model || !hasCarModel(car.type)) return;
+  const m = makeModelCar(car.type, car.color);
+  scene.remove(car.mesh);
+  scene.add(m.group);
+  car.mesh = m.group; car.lightbar = m.lightbar; car.wheels = m.wheels; car.frontWheels = m.front; car.model = true;
+  syncCar(car);
+  if (car.dead) car.mesh.traverse((o) => { if (o.isMesh) o.material = burntMat; });
+}
+
 export function createCar(scene, typeKey, x, z, heading = 0, color = null) {
   const T = CAR_TYPES[typeKey];
   if (color == null) color = T.colors[Math.floor(Math.random() * T.colors.length)];
-  const { group, lightbar } = makeCarMesh(typeKey, color);
+  const useModel = hasCarModel(typeKey);
+  const built = useModel ? makeModelCar(typeKey, color) : makeCarMesh(typeKey, color);
+  const { group, lightbar } = built;
   scene.add(group);
   const car = {
     kind: 'car', type: typeKey, T, mesh: group, lightbar,
@@ -72,6 +137,7 @@ export function createCar(scene, typeKey, x, z, heading = 0, color = null) {
     ai: null,              // متحكم الذكاء الاصطناعي
     input: { throttle: 0, brake: 0, steer: 0, handbrake: 0 },
     radius: T.len * 0.45, mission: false, stuck: 0, reverseT: 0, lastHit: 0,
+    color, model: useModel, wheels: built.wheels || null, frontWheels: built.front || null,
   };
   syncCar(car);
   return car;
@@ -132,7 +198,10 @@ export function stepCar(car, dt) {
   }
   syncCar(car);
   // دوران العجلات (للعرض)
-  car.mesh.children.forEach((c) => { if (c.geometry === wheelGeo) c.rotation.x += car.speed * dt * 2.4; });
+  if (car.wheels) {
+    for (const w of car.wheels) w.rotation.x += car.speed * dt * 2.4;
+    for (const w of car.frontWheels) w.rotation.y = car.steerVis * 0.45;
+  } else car.mesh.children.forEach((c) => { if (c.geometry === wheelGeo) c.rotation.x += car.speed * dt * 2.4; });
   return before > 3 ? impact : 0;
 }
 

@@ -6,7 +6,7 @@ import {
   nodeNeighbors, nearestNode, nodeXZ, stepToward, randomRoadPoint, laneOffset, nodeIndex,
   LM, bridgeY, onIsland, loadLandmark,
 } from './world.js';
-import { createCar, stepCar, burnCar, syncCar, makePedMesh, animatePed, loadCharacter, CAR_TYPES } from './entities.js';
+import { createCar, stepCar, burnCar, syncCar, makePedMesh, animatePed, loadCharacter, loadCarModels, upgradeCarMesh, CAR_TYPES } from './entities.js';
 import { MISSIONS } from './missions.js';
 import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 
@@ -73,6 +73,9 @@ const player = {
   pos: world.landmarks.safehouse.clone(), facing: Math.PI, health: 100, car: null,
   parts: playerParts, phase: 0, moveSpeed: 0, aimT: 0, shootCd: 0, dead: false, hurtT: 0, knock: new THREE.Vector3(),
 };
+// مجسّمات السيارات: تُستبدل بها السيارات الموجودة بعد التحميل
+loadCarModels('assets/cars.json').then(() => { for (const c of cars) upgradeCarMesh(c, scene); })
+  .catch((e) => console.warn('تعذّر تحميل السيارات', e));
 // أبراج الماسة والجسر
 loadLandmark(scene, GLTFLoader, 'assets/landmark.json').catch((e) => console.warn('تعذّر تحميل الأبراج', e));
 let lmVisited = false;
@@ -542,7 +545,7 @@ function populate(dt) {
       const d = Math.hypot(x - pp.x, z - pp.z);
       if (d < 70 || d > 200) continue;
       if (cars.some((c) => Math.abs(c.pos.x - x) < 8 && Math.abs(c.pos.z - z) < 8)) continue;
-      const types = ['sedan', 'sedan', 'sedan', 'suv', 'suv', 'van', 'sports'];
+      const types = ['sedan', 'sedan', 'sedan', 'taxi', 'taxi', 'suv', 'van', 'sports'];
       const type = Math.random() < 0.06 ? 'police' : types[Math.floor(Math.random() * types.length)];
       const c = spawnCar(type, x, z, Math.atan2(off.dx, off.dz));
       c.driver = 'ai'; c.ai = { mode: 'traffic', from: r.from, to: r.to, cruise: rnd(11, 16) };
@@ -575,7 +578,7 @@ function spawnParked() {
   const spots = [];
   for (let i = 0; i < N; i++) for (let j = 0; j <= N; j++) if (Math.random() < 0.22) spots.push([lotCenter(i) + rnd(-15, 15), roadLine(j) + (Math.random() < 0.5 ? 6.3 : -6.3), Math.PI / 2]);
   for (const [x, z, h] of spots) {
-    const types = ['sedan', 'sedan', 'suv', 'sports', 'van'];
+    const types = ['sedan', 'sedan', 'taxi', 'suv', 'sports', 'van'];
     spawnCar(types[Math.floor(Math.random() * types.length)], x, z, h + (Math.random() < 0.5 ? Math.PI : 0), { parked: true });
   }
 }
