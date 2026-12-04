@@ -64,7 +64,7 @@ let weapon = 'pistol';
 let mission = null;
 let beaconArmed = true;
 
-const playerParts = makePedMesh({ skin: 0xc68c5a, shirt: 0xf4f4f4, pants: 0xcbb994, headwear: 0xffffff, gun: true });
+const playerParts = makePedMesh({ skin: 0xc68c5a, shirt: 0x2a2a30, pants: 0xf2f2ee, gun: true, style: 'saudi' });
 scene.add(playerParts.group);
 const player = {
   pos: world.landmarks.safehouse.clone(), facing: Math.PI, health: 100, car: null,

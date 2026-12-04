@@ -165,7 +165,59 @@ export function makePedMesh(opts = {}) {
   }
   let gun = null;
   if (opts.gun) { gun = new THREE.Mesh(gunGeo, gunMat); gun.position.set(0, -0.62, 0.15); armR.add(gun); }
-  return { group: g, body, legL, legR, armL, armR, gun };
+  const parts = { group: g, body, legL, legR, armL, armR, gun };
+  if (opts.style === 'saudi') addSaudiOutfit(parts, torso, head, skin);
+  return parts;
+}
+
+// زيّ الشخصية الرئيسية: ثوب أبيض، جاكيت داكن، شماغ أحمر وعقال، ولحية
+let shemaghTex = null;
+function shemaghMat() {
+  if (!shemaghTex) {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d');
+    g.fillStyle = '#f4efe9'; g.fillRect(0, 0, 64, 64);
+    g.fillStyle = '#b3202a';
+    for (let i = 0; i < 64; i += 8) { g.fillRect(i, 0, 4, 64); g.fillRect(0, i, 64, 4); }
+    g.fillStyle = '#7d1219';
+    for (let i = 0; i < 64; i += 8) for (let j = 0; j < 64; j += 8) g.fillRect(i, j, 4, 4);
+    shemaghTex = new THREE.CanvasTexture(c);
+    shemaghTex.colorSpace = THREE.SRGBColorSpace;
+    shemaghTex.wrapS = shemaghTex.wrapT = THREE.RepeatWrapping;
+    shemaghTex.magFilter = THREE.NearestFilter;
+    shemaghTex.repeat.set(2, 2);
+  }
+  return new THREE.MeshLambertMaterial({ map: shemaghTex });
+}
+function addSaudiOutfit(p, torso, head, skin) {
+  const thobe = cm(0xf2f2ee), dark = cm(0x2a2a30), black = cm(0x111111), sm = shemaghMat();
+  const add = (parent, geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m; };
+  // الأرجل بلون الثوب + تنّورة الثوب حتى الكاحل
+  p.legL.material = thobe; p.legR.material = thobe;
+  add(p.body, new THREE.CylinderGeometry(0.3, 0.36, 0.78, 10), thobe, 0, 0.52, 0);
+  // صندل
+  for (const leg of [p.legL, p.legR]) add(leg, new THREE.BoxGeometry(0.2, 0.06, 0.3), cm(0x4a3426), 0, -0.79, 0.04);
+  // الجاكيت الداكن على الجذع والأكمام، وطرف الثوب تحته
+  torso.material = dark;
+  p.armL.material = dark; p.armR.material = dark;
+  add(p.body, new THREE.BoxGeometry(0.5, 0.18, 0.28), thobe, 0, 0.82, 0);
+  // اليدان
+  for (const arm of [p.armL, p.armR]) add(arm, new THREE.BoxGeometry(0.14, 0.14, 0.14), cm(skin), 0, -0.76, 0);
+  // اللحية والشارب
+  add(head, new THREE.BoxGeometry(0.26, 0.09, 0.05), cm(0x1c1a18), 0, -0.13, 0.16);
+  add(head, new THREE.BoxGeometry(0.16, 0.03, 0.03), black, 0, -0.02, 0.17);
+  // العيون
+  for (const x of [-0.07, 0.07]) add(head, new THREE.BoxGeometry(0.05, 0.04, 0.02), black, x, 0.05, 0.165);
+  // الشماغ: غطاء الرأس + الجانبان + الطرف الخلفي على الأكتاف
+  add(head, new THREE.BoxGeometry(0.38, 0.12, 0.38), sm, 0, 0.2, 0);
+  add(head, new THREE.BoxGeometry(0.05, 0.42, 0.34), sm, -0.2, -0.04, -0.02);
+  add(head, new THREE.BoxGeometry(0.05, 0.42, 0.34), sm, 0.2, -0.04, -0.02);
+  add(head, new THREE.BoxGeometry(0.42, 0.5, 0.06), sm, 0, -0.12, -0.2);
+  add(p.body, new THREE.BoxGeometry(0.62, 0.06, 0.34), sm, 0, 1.52, -0.02);
+  // العقال
+  const agal = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.025, 6, 16), black);
+  agal.rotation.x = Math.PI / 2; agal.position.y = 0.26; head.add(agal);
+  const agal2 = agal.clone(); agal2.position.y = 0.21; agal2.scale.setScalar(1.04); head.add(agal2);
 }
 
 export function animatePed(p, dt) {
