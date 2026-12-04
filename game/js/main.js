@@ -5,7 +5,7 @@ import {
   resolveCircle, segmentBlocked, rayBuildings, pointBlocked,
   nodeNeighbors, nearestNode, nodeXZ, stepToward, randomRoadPoint, laneOffset, nodeIndex,
 } from './world.js';
-import { createCar, stepCar, burnCar, syncCar, makePedMesh, animatePed, CAR_TYPES } from './entities.js';
+import { createCar, stepCar, burnCar, syncCar, makePedMesh, animatePed, loadCharacter, CAR_TYPES } from './entities.js';
 import { MISSIONS } from './missions.js';
 
 // ================= الإعداد =================
@@ -70,6 +70,14 @@ const player = {
   pos: world.landmarks.safehouse.clone(), facing: Math.PI, health: 100, car: null,
   parts: playerParts, phase: 0, moveSpeed: 0, aimT: 0, shootCd: 0, dead: false, hurtT: 0, knock: new THREE.Vector3(),
 };
+// شخصية اللاعب المخصّصة (إذا فشل التحميل تبقى الشخصية المبنية بالكود)
+loadCharacter('assets/player.glb').then((parts) => {
+  const old = player.parts.group;
+  parts.group.visible = old.visible;
+  parts.group.position.copy(old.position); parts.group.rotation.copy(old.rotation);
+  scene.remove(old); scene.add(parts.group);
+  player.parts = parts;
+}).catch((e) => console.warn('تعذّر تحميل الشخصية', e));
 
 // ================= الصوت =================
 let actx = null, engineOsc = null, engineGain = null, sirenOsc = null, sirenGain = null;

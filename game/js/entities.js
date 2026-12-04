@@ -1,6 +1,7 @@
 // نماذج السيارات والمشاة وفيزياء القيادة
 import * as THREE from '../vendor/three.module.js';
 import { resolveCircle } from './world.js';
+import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 
 export const CAR_TYPES = {
   sedan:  { name: 'سيدان',    len: 4.4, wid: 2.0, h: 0.7, cab: 0.62, max: 34, acc: 14, turn: 2.1, hp: 100, colors: [0xecf0f1, 0x7f8c8d, 0x2c3e50, 0x922b21, 0x1a5276, 0xd4ac0d] },
@@ -234,6 +235,67 @@ export function animatePed(p, dt) {
   m.legL.rotation.x = Math.sin(p.phase) * sw;
   m.legR.rotation.x = -Math.sin(p.phase) * sw;
   m.armL.rotation.x = -Math.sin(p.phase) * sw * 0.8;
-  if (p.aiming) { m.armR.rotation.x = -Math.PI / 2; m.armR.rotation.z = 0; }
-  else m.armR.rotation.x = Math.sin(p.phase) * sw * 0.8;
+  if (p.aiming) { m.armR.rotation.x = -Math.PI / 2; m.armR.rotation.z = m.armR.userData.aimZ || 0; }
+  else { m.armR.rotation.x = Math.sin(p.phase) * sw * 0.8; m.armR.rotation.z = 0; }
+}
+
+// ---------- شخصية من ملف GLB (بدون هيكل عظمي) ----------
+// نقسّم المجسّم إلى جذع وذراعين وساقين حسب موضع كل مثلث، ونحرّك كل جزء حول مفصله.
+export function loadCharacter(url, height = 1.85) {
+  return new Promise((resolve, reject) => {
+    new GLTFLoader().load(url, (gltf) => {
+      let src = null;
+      gltf.scene.traverse((o) => { if (o.isMesh && !src) src = o; });
+      if (!src) return reject(new Error('no mesh'));
+      const geo = src.geometry.index ? src.geometry.toNonIndexed() : src.geometry;
+      geo.computeBoundingBox();
+      const bb = geo.boundingBox, mh = bb.max.y - bb.min.y, cy0 = (bb.max.y + bb.min.y) / 2;
+      // إحداثيات مُطبَّعة: الطول من -1 إلى 1 (نفس مقاييس النموذج الأصلي)
+      const k = 2 / mh;
+      const pos = geo.attributes.position, col = geo.attributes.color;
+      const pivots = { body: [0, 0], armR: [-0.3, 0.42], armL: [0.3, 0.42], legR: [-0.13, -0.17], legL: [0.13, -0.17] };
+      const buckets = { body: [], armR: [], armL: [], legR: [], legL: [] };
+      const cbuckets = { body: [], armR: [], armL: [], legR: [], legL: [] };
+      for (let t = 0; t < pos.count; t += 3) {
+        let cx = 0, cy = 0;
+        for (let v = 0; v < 3; v++) { cx += pos.getX(t + v); cy += (pos.getY(t + v) - cy0) * k; }
+        cx = cx * k / 3; cy /= 3;
+        let part = 'body';
+        if (cy > -0.2 && cy < 0.42 && Math.abs(cx) > 0.25 + Math.max(0, cy - 0.25) * 0.5) part = cx < 0 ? 'armR' : 'armL';
+        else if (cy < -0.2) part = cx < 0 ? 'legR' : 'legL';
+        const [px, py] = pivots[part];
+        for (let v = 0; v < 3; v++) {
+          buckets[part].push(pos.getX(t + v) * k - px, (pos.getY(t + v) - cy0) * k - py, pos.getZ(t + v) * k);
+          if (col) cbuckets[part].push(col.getX(t + v), col.getY(t + v), col.getZ(t + v));
+        }
+      }
+      const mat = src.material;
+      mat.metalness = 0; mat.roughness = 0.9;
+      if (col) mat.vertexColors = true;
+      const g = new THREE.Group(), body = new THREE.Group(), model = new THREE.Group();
+      g.add(body); body.add(model);
+      const s = height / 2;
+      model.scale.setScalar(s); model.position.y = s;
+      const parts = { group: g, body };
+      for (const name of Object.keys(buckets)) {
+        const bg = new THREE.BufferGeometry();
+        bg.setAttribute('position', new THREE.Float32BufferAttribute(buckets[name], 3));
+        if (col) bg.setAttribute('color', new THREE.Float32BufferAttribute(cbuckets[name], 3));
+        bg.computeVertexNormals();
+        const mesh = new THREE.Mesh(bg, mat); mesh.castShadow = true;
+        const pivot = new THREE.Group(); pivot.position.set(pivots[name][0], pivots[name][1], 0);
+        pivot.add(mesh); model.add(pivot);
+        parts[name] = pivot;
+      }
+      // الذراع اليمنى (جهة -X) مائلة للخارج؛ زاوية تعديلها عند التصويب
+      parts.armR.userData.aimZ = 0.45;
+      const gun = new THREE.Group();
+      const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.26, 0.08), gunMat); barrel.position.y = -0.08;
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.07, 0.13), gunMat); grip.position.set(0, 0.02, -0.06);
+      gun.add(barrel, grip);
+      gun.position.set(-0.27, -0.6, 0.05); gun.rotation.z = -0.45;
+      parts.armR.add(gun); parts.gun = gun;
+      resolve(parts);
+    }, undefined, reject);
+  });
 }
