@@ -49,4 +49,4 @@ python3 -m http.server 8000
 - `js/missions.js`: تعريف المهام التسع (خطوات قابلة للتعديل بسهولة)
 - `js/main.js`: الحلقة الرئيسية، اللاعب، الشرطة، الذكاء الاصطناعي، الواجهة
 - `vendor/three.module.js`: مكتبة Three.js r170 (و`vendor/loaders/GLTFLoader.js` لتحميل الشخصية)
-- `assets/player.glb`: شخصية اللاعب (مبسّطة، والألوان مخبوزة في الرؤوس)
+- `assets/player.json`: شخصية اللاعب (ملف GLB مبسّط بترميز base64، والألوان مخبوزة في الرؤوس)

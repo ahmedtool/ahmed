@@ -71,7 +71,7 @@ const player = {
   parts: playerParts, phase: 0, moveSpeed: 0, aimT: 0, shootCd: 0, dead: false, hurtT: 0, knock: new THREE.Vector3(),
 };
 // شخصية اللاعب المخصّصة (إذا فشل التحميل تبقى الشخصية المبنية بالكود)
-loadCharacter('assets/player.glb').then((parts) => {
+loadCharacter('assets/player.json').then((parts) => {
   const old = player.parts.group;
   parts.group.visible = old.visible;
   parts.group.position.copy(old.position); parts.group.rotation.copy(old.rotation);

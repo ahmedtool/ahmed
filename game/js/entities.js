@@ -243,7 +243,7 @@ export function animatePed(p, dt) {
 // نقسّم المجسّم إلى جذع وذراعين وساقين حسب موضع كل مثلث، ونحرّك كل جزء حول مفصله.
 export function loadCharacter(url, height = 1.85) {
   return new Promise((resolve, reject) => {
-    new GLTFLoader().load(url, (gltf) => {
+    const onLoad = (gltf) => {
       let src = null;
       gltf.scene.traverse((o) => { if (o.isMesh && !src) src = o; });
       if (!src) return reject(new Error('no mesh'));
@@ -296,6 +296,12 @@ export function loadCharacter(url, height = 1.85) {
       gun.position.set(-0.27, -0.6, 0.05); gun.rotation.z = -0.45;
       parts.armR.add(gun); parts.gun = gun;
       resolve(parts);
-    }, undefined, reject);
+    };
+    // الملف محفوظ كـ JSON فيه GLB بترميز base64 (لأن بعض الاستضافات لا تخدم .glb)
+    fetch(url).then((r) => r.json()).then((j) => {
+      const bin = atob(j.data), buf = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+      new GLTFLoader().parse(buf.buffer, '', onLoad, reject);
+    }).catch(reject);
   });
 }
