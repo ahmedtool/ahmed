@@ -8,7 +8,23 @@ export const HALF = N * BLOCK / 2;   // 280
 export const LOT = BLOCK - ROAD;     // 54
 export const LANE = 3.6;       // إزاحة المسار عن منتصف الطريق
 export const BEACH_X = HALF + 70;    // بداية البحر
-export const BOUNDS = { minX: -HALF - 14, maxX: BEACH_X + 8, minZ: -HALF - 14, maxZ: HALF + 14 };
+// أبراج الماسة: برجان وجسر مرتفع فوق البحر يوصل لجزيرة (من ملف dia1.fbx)
+export const LM = {
+  ox: 436, oz: -150, s: 1.2,            // موضع البرج الغربي ومقياس المجسّم
+  deckY: 6.15, half: 4.0, ramp: 30,      // ارتفاع سطح الجسر، نصف عرضه، طول المنحدر
+  x0: 436 - 76 * 1.2, x1: 436 + 315 * 1.2,
+  island: { minX: 800, maxX: 935, minZ: -235, maxZ: -65 },
+};
+export const BOUNDS = { minX: -HALF - 14, maxX: LM.island.maxX, minZ: -HALF - 14, maxZ: HALF + 14 };
+// ارتفاع سطح الجسر والمنحدرات، أو null خارجه
+export function bridgeY(x, z) {
+  if (Math.abs(z - LM.oz) > LM.half + 0.3) return null;
+  if (x < LM.x0 - LM.ramp || x > LM.x1 + LM.ramp) return null;
+  if (x < LM.x0) return LM.deckY * (x - (LM.x0 - LM.ramp)) / LM.ramp;
+  if (x > LM.x1) return LM.deckY * ((LM.x1 + LM.ramp) - x) / LM.ramp;
+  return LM.deckY;
+}
+export const onIsland = (x, z) => x > LM.island.minX && x < LM.island.maxX && z > LM.island.minZ && z < LM.island.maxZ;
 
 export const roadLine = (i) => -HALF + i * BLOCK;
 export const lotCenter = (i) => -HALF + i * BLOCK + BLOCK / 2;
@@ -424,10 +440,11 @@ export function buildWorld(scene) {
   }
 
   // الشاطئ: نخيل ومظلات وكورنيش
-  for (let z = -HALF; z <= HALF; z += 22) trees.push([HALF + 14, z + rand() * 6, 1.1]);
+  for (let z = -HALF; z <= HALF; z += 22) { const tz = z + rand() * 6; if (Math.abs(tz - LM.oz) > 8) trees.push([HALF + 14, tz, 1.1]); }
   const umbrellaCols = [0xe74c3c, 0xf1c40f, 0x3498db, 0x1abc9c];
   for (let k = 0; k < 14; k++) {
     const x = HALF + 30 + rand() * 30, z = -HALF + rand() * 2 * HALF;
+    if (Math.abs(z - LM.oz) < 9) continue;
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3), sidewalkMat); pole.position.set(x, 1.5, z); scene.add(pole);
     const top = new THREE.Mesh(new THREE.ConeGeometry(2, 0.8, 10), new THREE.MeshLambertMaterial({ color: umbrellaCols[k % 4] }));
     top.position.set(x, 3.1, z); top.castShadow = true; scene.add(top);
@@ -455,6 +472,8 @@ export function buildWorld(scene) {
     if (side === 2) m.position.set(t * HALF * 1.2, 10, HALF + 50 + rand() * 30);
     scene.add(m);
   }
+
+  buildLandmarkBase(scene, trees, rand);
 
   // أشجار النخيل (Instanced)
   const trunkGeo = new THREE.CylinderGeometry(0.25, 0.4, 7, 6); trunkGeo.translate(0, 3.5, 0);
@@ -493,7 +512,71 @@ function buildMapCanvas() {
     g.fillRect(tx(lotCenter(i) - LOT / 2), tz(lotCenter(j) - LOT / 2), LOT * S, LOT * S);
   g.fillStyle = '#6f9e4c';
   for (const k of ['park', 'park2']) g.fillRect(tx(lotCenter(LOTS[k][0]) - LOT / 2 + 2), tz(lotCenter(LOTS[k][1]) - LOT / 2 + 2), (LOT - 4) * S, (LOT - 4) * S);
+  // الجزيرة والجسر والأبراج
+  const I = LM.island;
+  g.fillStyle = '#d9c494'; g.fillRect(tx(I.minX), tz(I.minZ), (I.maxX - I.minX) * S, (I.maxZ - I.minZ) * S);
+  g.fillStyle = '#d8d8d8'; g.fillRect(tx(LM.x0 - LM.ramp), tz(LM.oz - LM.half), (LM.x1 - LM.x0 + 2 * LM.ramp) * S, LM.half * 2 * S);
+  g.fillStyle = '#31506b';
+  for (const x of [LM.ox, LM.ox + 239 * LM.s]) g.fillRect(tx(x - 17), tz(LM.oz - 15), 34 * S, 37 * S);
   g.fillStyle = '#7b7f86';
   for (const c2 of colliders) if (c2.h > 3) g.fillRect(tx(c2.minX), tz(c2.minZ), (c2.maxX - c2.minX) * S, (c2.maxZ - c2.minZ) * S);
   world.mapCanvas = c; world.mapScale = S; world.mapOrigin = { x: BOUNDS.minX, z: BOUNDS.minZ };
+}
+
+// أرضية الجزيرة والمنحدرات ومنصّات الأبراج، والبحر كحواجز غير مرئية
+function buildLandmarkBase(scene, trees, rand) {
+  const I = LM.island, concrete = new THREE.MeshLambertMaterial({ color: 0xd6d2c8 });
+  const island = new THREE.Mesh(new THREE.BoxGeometry(I.maxX - I.minX, 2, I.maxZ - I.minZ), new THREE.MeshLambertMaterial({ color: 0xd9c494 }));
+  island.position.set((I.minX + I.maxX) / 2, -0.88, (I.minZ + I.maxZ) / 2); island.receiveShadow = true; scene.add(island);
+  for (let k = 0; k < 16; k++) trees.push([I.minX + 12 + rand() * (I.maxX - I.minX - 24), I.minZ + 10 + rand() * (I.maxZ - I.minZ - 20), 0.9 + rand() * 0.4]);
+  trees.splice(trees.length - 16, 16, ...trees.slice(-16).filter(([x, z]) => Math.abs(z - LM.oz) > 8 || x > LM.x1 + LM.ramp + 6));
+  // منصّتا البرجين في البحر
+  for (const x of [LM.ox, LM.ox + 239 * LM.s]) {
+    const p = new THREE.Mesh(new THREE.BoxGeometry(44, 1.6, 46), concrete);
+    p.position.set(x, -0.5, LM.oz + 3.5); p.receiveShadow = true; scene.add(p);
+  }
+  // المنحدران
+  const len = Math.hypot(LM.ramp, LM.deckY), ang = Math.atan2(LM.deckY, LM.ramp), w = LM.half * 2 + 0.6;
+  const railMat = new THREE.MeshLambertMaterial({ color: 0x555555 });
+  for (const side of [-1, 1]) {
+    const xs = side < 0 ? LM.x0 - LM.ramp / 2 : LM.x1 + LM.ramp / 2;
+    const ramp = new THREE.Mesh(new THREE.BoxGeometry(len, 0.6, w), concrete);
+    ramp.position.set(xs, LM.deckY / 2 - 0.3, LM.oz); ramp.rotation.z = side < 0 ? ang : -ang;
+    ramp.castShadow = ramp.receiveShadow = true; scene.add(ramp);
+    for (const dz of [-1, 1]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(len, 0.9, 0.15), railMat);
+      rail.position.set(xs, LM.deckY / 2 + 0.45, LM.oz + dz * (LM.half + 0.25)); rail.rotation.z = ramp.rotation.z; scene.add(rail);
+      // حاجز جانبي حتى لا يُصعد للمنحدر من الجنب
+      addCollider(xs - LM.ramp / 2 + 4, xs + LM.ramp / 2, LM.oz + dz * (LM.half + 0.25) - 0.2, LM.oz + dz * (LM.half + 0.25) + 0.2, 1.2);
+    }
+  }
+  // البحر: صناديق تصادم منخفضة تمنع المشي على الماء، إلا على الجسر والجزيرة
+  const W0 = BEACH_X + 8, zA = BOUNDS.minZ - 5, zB = BOUNDS.maxZ + 5, h = 0.4;
+  const zc0 = LM.oz - LM.half - 0.3, zc1 = LM.oz + LM.half + 0.3;
+  addCollider(W0, I.maxX + 5, zA, I.minZ, h);
+  addCollider(W0, I.maxX + 5, I.maxZ, zB, h);
+  addCollider(W0, I.minX, I.minZ, zc0, h);
+  addCollider(W0, I.minX, zc1, I.maxZ, h);
+}
+
+// تحميل مجسّم الأبراج والجسر (GLB محفوظ كـ JSON بترميز base64)
+export async function loadLandmark(scene, GLTFLoader, url) {
+  const j = await (await fetch(url)).json();
+  const bin = atob(j.data), buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  const gltf = await new Promise((res, rej) => new GLTFLoader().parse(buf.buffer, '', res, rej));
+  const root = gltf.scene;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true;
+    const m = o.material; m.flatShading = true; m.needsUpdate = true;
+    if (m.name === 'BLUE GLASS') { m.color.setHex(0x5f9cc9); m.roughness = 0.35; m.emissive = new THREE.Color(0x2a6aa0); m.emissiveIntensity = 0.15; world.glassMat = m; }
+    if (m.name === 'STAINLESS STEEL') m.color.setHex(0x8e99a3);
+    if (m.name === 'Light Grey') m.color.setHex(0xb8bcc0);
+  });
+  root.scale.setScalar(LM.s);
+  root.position.set(LM.ox, 0, LM.oz);
+  scene.add(root);
+  world.landmark = root;
+  return root;
 }

@@ -4,9 +4,11 @@ import {
   buildWorld, world, N, BLOCK, ROAD, HALF, LOT, lotCenter, roadLine, BEACH_X,
   resolveCircle, segmentBlocked, rayBuildings, pointBlocked,
   nodeNeighbors, nearestNode, nodeXZ, stepToward, randomRoadPoint, laneOffset, nodeIndex,
+  LM, bridgeY, onIsland, loadLandmark,
 } from './world.js';
 import { createCar, stepCar, burnCar, syncCar, makePedMesh, animatePed, loadCharacter, CAR_TYPES } from './entities.js';
 import { MISSIONS } from './missions.js';
+import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 
 // ================= الإعداد =================
 const canvas = document.getElementById('game');
@@ -19,7 +21,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 const sky = new THREE.Color(0x9fd3f0);
 scene.background = sky.clone();
-scene.fog = new THREE.Fog(sky.clone(), 120, 420);
+scene.fog = new THREE.Fog(sky.clone(), 140, 650);
 const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 1200);
 
 const hemi = new THREE.HemisphereLight(0xdfefff, 0xb59a6a, 0.9);
@@ -43,7 +45,7 @@ const SAVE_KEY = 'reem-coast-save-v1';
 const PACKAGE_SPOTS = [
   [-290, -290], [HALF + 50, -250], [HALF + 55, 260], [-290, 290], [lotCenter(3) + 6, lotCenter(3) - 20],
   [lotCenter(7) + 25, lotCenter(0) - 25], [lotCenter(0) - 25, lotCenter(3)], [roadLine(4), roadLine(8) + 12],
-  [lotCenter(6) + 25, lotCenter(4) + 25], [lotCenter(2) - 25, lotCenter(7) + 25], [HALF + 60, 0], [lotCenter(4) - 24, lotCenter(4) + 24],
+  [lotCenter(6) + 25, lotCenter(4) + 25], [lotCenter(2) - 25, lotCenter(7) + 25], [880, -110], [lotCenter(4) - 24, lotCenter(4) + 24],
 ];
 let save = loadSave();
 function loadSave() {
@@ -71,6 +73,9 @@ const player = {
   pos: world.landmarks.safehouse.clone(), facing: Math.PI, health: 100, car: null,
   parts: playerParts, phase: 0, moveSpeed: 0, aimT: 0, shootCd: 0, dead: false, hurtT: 0, knock: new THREE.Vector3(),
 };
+// أبراج الماسة والجسر
+loadLandmark(scene, GLTFLoader, 'assets/landmark.json').catch((e) => console.warn('تعذّر تحميل الأبراج', e));
+let lmVisited = false;
 // شخصية اللاعب المخصّصة (إذا فشل التحميل تبقى الشخصية المبنية بالكود)
 loadCharacter('assets/player.json').then((parts) => {
   const old = player.parts.group;
@@ -126,6 +131,9 @@ const playerPos = () => (player.car ? player.car.pos : player.pos);
 const fmt = (n) => '$' + Math.floor(n).toLocaleString('en-US');
 
 function groundY(x, z) {
+  const by = bridgeY(x, z);
+  if (by !== null) return by;
+  if (onIsland(x, z)) return 0.12;
   const span = N * BLOCK / 2 + ROAD / 2;
   if (Math.abs(x) > span || Math.abs(z) > span) return 0;
   const mx = ((x + HALF) % BLOCK + BLOCK) % BLOCK, mz = ((z + HALF) % BLOCK + BLOCK) % BLOCK;
@@ -927,7 +935,12 @@ function updateCars(dt) {
     if (c.driver === 'ai' && c.ai && !c.dead) updateAICar(c, dt);
     else if (c.driver !== 'player') { c.input.throttle = 0; c.input.steer = 0; c.input.brake = 1; c.input.handbrake = 0; }
     const impact = stepCar(c, dt);
-    c.mesh.position.y = groundY(c.pos.x, c.pos.z) * 0.5;
+    const gy = groundY(c.pos.x, c.pos.z);
+    c.mesh.position.y = gy > 0.3 ? gy : gy * 0.5;
+    // ميلان السيارة على المنحدر
+    const fx = Math.sin(c.heading) * c.T.len * 0.4, fz = Math.cos(c.heading) * c.T.len * 0.4;
+    const slope = (groundY(c.pos.x + fx, c.pos.z + fz) - groundY(c.pos.x - fx, c.pos.z - fz)) / (c.T.len * 0.8);
+    c.mesh.rotation.order = 'YXZ'; c.mesh.rotation.x = Math.abs(slope) < 0.5 ? -Math.atan(slope) : 0;
     if (impact > 9) { damageCar(c, (impact - 8) * 2.5, false); if (c === player.car) { sfx('hit', 0.7); shake = Math.min(1, impact / 30); } }
     // دهس المشاة
     if (Math.abs(c.speed) > 3.5) {
@@ -959,7 +972,7 @@ function updateCamera(dt) {
       camYaw += wrap(want - camYaw) * Math.min(1, dt * 2.5);
       camPitch += (0.2 - camPitch) * Math.min(1, dt * 2);
     }
-    dist = 9 + Math.abs(c.speed) * 0.07 + (c.type === 'van' ? 2 : 0); height = 1.6;
+    dist = 9 + Math.abs(c.speed) * 0.07 + (c.type === 'van' ? 2 : 0); height = 1.6 + Math.max(0, groundY(c.pos.x, c.pos.z));
   } else {
     const aiming = !holstered && (rightDown || mouseDown || player.aimT > 0);
     dist = aiming ? 3.4 : 5.2; height = 1.65 + groundY(target.x, target.z); shoulder = aiming ? 0.75 : 0.35;
@@ -997,6 +1010,7 @@ function updateSky(dt) {
   scene.background.copy(col); scene.fog.color.copy(col);
   const night = 1 - day;
   for (const m of world.buildingMats) m.emissiveIntensity = night * 0.9;
+  if (world.glassMat) world.glassMat.emissiveIntensity = 0.15 + night * 1.1;
   const hours = (dayT * 24 + 24) % 24;
   hud.clock.textContent = `${String(Math.floor(hours)).padStart(2, '0')}:${String(Math.floor((hours % 1) * 60)).padStart(2, '0')}`;
   world.foam.material.opacity = 0.5 + Math.sin(performance.now() / 700) * 0.25;
@@ -1188,6 +1202,7 @@ function loop() {
     updateMission(dt);
     popT -= dt; if (popT <= 0) { popT = 0.25; populate(dt); }
     updateSky(dt);
+    if (!lmVisited && bridgeY(playerPos().x, playerPos().z) === LM.deckY) { lmVisited = true; toast('جسر أبراج الماسة'); }
   }
   // اللاعب (رسم)
   const gy = groundY(player.pos.x, player.pos.z);
