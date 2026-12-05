@@ -2,6 +2,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { resolveCircle } from './world.js';
 import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
+import { buildRig, animateRig } from './rig.js';
 
 export const CAR_TYPES = {
   sedan:  { name: 'سيدان',    len: 4.4, wid: 2.0, h: 0.7, cab: 0.62, max: 34, acc: 14, turn: 2.1, hp: 100, colors: [0xecf0f1, 0x7f8c8d, 0x2c3e50, 0x922b21, 0x1a5276, 0xd4ac0d] },
@@ -80,6 +81,22 @@ export async function loadCarModels(url) {
         if (m.name === 'Car_stopLight') { m.emissive.setHex(0xff2020); m.emissiveIntensity = 0.6; }
       }
     });
+    // الأبواب الأمامية: ننقل محورها إلى المفصّلة (الحافة الأمامية) حتى تُفتح كباب حقيقي
+    // نضع كل باب أمامي داخل محور عند المفصّلة (قد يكون الباب مجموعة من عدة أجزاء)
+    const doorObjs = [];
+    t.traverse((o) => { if (/Door_F[LR]$/.test(o.name) && o.parent) doorObjs.push(o); });
+    for (const o of doorObjs) {
+      const parent = o.parent;
+      parent.updateMatrixWorld(true);
+      const bb = new THREE.Box3().setFromObject(o);
+      // من إحداثيات العالم إلى إحداثيات الأب
+      const inv = new THREE.Matrix4().copy(parent.matrixWorld).invert();
+      bb.applyMatrix4(inv);
+      const hinge = new THREE.Vector3((bb.min.x + bb.max.x) / 2, 0, bb.max.z - 0.02 * (bb.max.z - bb.min.z));
+      const pivot = new THREE.Group(); pivot.name = o.name + '_pivot';
+      pivot.position.copy(hinge); pivot.userData.side = hinge.x > 0 ? 'L' : 'R';
+      parent.add(pivot); pivot.add(o); o.position.sub(hinge);
+    }
     const box = new THREE.Box3().setFromObject(t);
     carTemplates[name] = { obj: t, len: box.max.z - box.min.z, minY: box.min.y };
   }
@@ -94,9 +111,10 @@ function makeModelCar(typeKey, color) {
   const sc = T.len / tpl.len;
   model.scale.setScalar(sc); model.position.y = -tpl.minY * sc;
   group.add(model);
-  const wheels = [], front = [];
+  const wheels = [], front = [], doors = {};
   let red = null, blue = null, body = null;
   model.traverse((o) => {
+    if (o.userData.side) doors[o.userData.side] = o;
     if (!o.isMesh) return;
     if (/wheel/i.test(o.name)) { o.rotation.order = 'YXZ'; wheels.push(o); if (/F[LR]$/.test(o.name)) front.push(o); }
     const mats = Array.isArray(o.material) ? o.material : [o.material];
@@ -109,7 +127,7 @@ function makeModelCar(typeKey, color) {
     o.material = Array.isArray(o.material) ? out : out[0];
   });
   const lightbar = red && blue ? { red: { material: red }, blue: { material: blue } } : null;
-  return { group, lightbar, wheels, front };
+  return { group, lightbar, wheels, front, doors };
 }
 
 export function upgradeCarMesh(car, scene) {
@@ -117,7 +135,7 @@ export function upgradeCarMesh(car, scene) {
   const m = makeModelCar(car.type, car.color);
   scene.remove(car.mesh);
   scene.add(m.group);
-  car.mesh = m.group; car.lightbar = m.lightbar; car.wheels = m.wheels; car.frontWheels = m.front; car.model = true;
+  car.mesh = m.group; car.lightbar = m.lightbar; car.wheels = m.wheels; car.frontWheels = m.front; car.doors = m.doors; car.model = true;
   syncCar(car);
   if (car.dead) car.mesh.traverse((o) => { if (o.isMesh) o.material = burntMat; });
 }
@@ -137,7 +155,7 @@ export function createCar(scene, typeKey, x, z, heading = 0, color = null) {
     ai: null,              // متحكم الذكاء الاصطناعي
     input: { throttle: 0, brake: 0, steer: 0, handbrake: 0 },
     radius: T.len * 0.45, mission: false, stuck: 0, reverseT: 0, lastHit: 0,
-    color, model: useModel, wheels: built.wheels || null, frontWheels: built.front || null,
+    color, model: useModel, wheels: built.wheels || null, frontWheels: built.front || null, doors: built.doors || null, doorOpen: 0, doorTarget: 0,
   };
   syncCar(car);
   return car;
@@ -154,54 +172,131 @@ export function burnCar(car) {
 }
 
 // فيزياء سيارة بسيطة (آركيد). تعيد سرعة الاصطدام إن وُجد
+// ---------- فيزياء القيادة ----------
+// السرعة الأمامية car.speed والانزلاق الجانبي car.slip (م/ث) في إطار السيارة.
+// توجيه بنموذج الدراجة (زاوية عجلات تقل مع السرعة)، حدّ تماسك الإطارات μg،
+// قصور ذاتي في الدوران، فرامل يد تفقد تماسك الخلف (درفت)، وناقل حركة بستة غيارات.
+const G = 9.81;
+const GEARS = [0.2, 0.36, 0.52, 0.68, 0.84, 1.02];
+function springTo(car, key, target, dt, k = 70, c = 10) {
+  const v = key + 'V';
+  const vel = car[v] || 0;
+  car[v] = vel + ((target - car[key]) * k - vel * c) * dt;
+  car[key] += car[v] * dt;
+}
 export function stepCar(car, dt) {
   const T = car.T, inp = car.input;
-  if (car.dead) { inp.throttle = 0; inp.steer = 0; inp.brake = 1; }
-  const fwdSpeed = car.speed;
-  if (inp.throttle > 0) {
-    car.speed += inp.throttle * T.acc * dt * (car.speed < 0 ? 2.5 : 1);
+  if (car.dead) { inp.throttle = 0; inp.steer = 0; inp.brake = 1; inp.handbrake = 0; }
+  if (car.slip === undefined) { car.slip = 0; car.yawRate = 0; car.visPitch = 0; car.visRoll = 0; car.gear = 1; car.rpm = 900; car.shiftT = 0; car.skid = 0; car.steerAng = 0; }
+  const v0 = car.speed, absV = Math.abs(v0);
+  const wheelbase = T.len * 0.6;
+  const mu = (T.max > 44 ? 1.08 : 0.98) * G;            // تماسك الإطارات
+  let ax = 0;                                             // تسارع طولي
+
+  // ---- ناقل الحركة ----
+  const ratio = Math.max(0, v0) / T.max;
+  // تبديل بتخلّف (hysteresis) حتى لا يتذبذب بين غيارين
+  if (car.gear < GEARS.length && ratio > GEARS[car.gear - 1]) { car.gear++; if (inp.throttle > 0) car.shiftT = 0.22; }
+  else if (car.gear > 1 && ratio < GEARS[car.gear - 2] * 0.85) car.gear--;
+  const gi = car.gear - 1;
+  car.shiftT = Math.max(0, car.shiftT - dt);
+  const lo = gi ? GEARS[gi - 1] : 0, hi = GEARS[gi];
+  car.rpm = v0 < 0 ? 1200 + absV / T.max * 9000 : 900 + Math.min(1, (ratio - lo) / (hi - lo)) * (gi ? 4600 : 5600) + (gi ? 1500 : 0);
+
+  // ---- محرك وفرامل ----
+  const braking = inp.brake || (inp.throttle < 0 && v0 > 0.6) || (inp.throttle > 0 && v0 < -0.6);
+  if (braking) {
+    const dec = 10.5 * (inp.brake && inp.throttle >= 0 ? 0.9 : 1);
+    ax = -Math.sign(v0) * Math.min(dec, absV / dt);
+  } else if (inp.throttle > 0) {
+    // عزم أكبر في الغيارات المنخفضة ويقل قرب السرعة القصوى
+    const torque = T.acc * (0.78 - gi * 0.06) * Math.max(0, 1 - Math.pow(Math.max(0, v0) / T.max, 2.2));
+    ax = inp.throttle * torque * (car.shiftT > 0 ? 0.15 : 1);
   } else if (inp.throttle < 0) {
-    if (car.speed > 0.5) car.speed -= T.acc * 2 * dt;              // فرامل
-    else car.speed += inp.throttle * T.acc * 0.6 * dt;             // رجوع
+    ax = v0 > -T.max * 0.3 ? inp.throttle * T.acc * 0.55 : 0;  // رجوع
   }
-  if (inp.brake) car.speed -= Math.sign(car.speed) * Math.min(Math.abs(car.speed), T.acc * 2.2 * dt);
-  // احتكاك
-  const drag = (inp.handbrake ? 2.2 : 0.35) + Math.abs(car.speed) * 0.012;
-  car.speed -= Math.sign(car.speed) * Math.min(Math.abs(car.speed), drag * dt * (inp.throttle === 0 ? 4 : 1));
-  car.speed = Math.max(-T.max * 0.35, Math.min(T.max, car.speed));
+  // مقاومة الهواء والتدحرج + فرملة المحرك عند رفع القدم
+  const resist = 0.25 + 0.00045 * v0 * v0 * (36 / T.max) + (inp.throttle === 0 && !braking ? 1.1 : 0);
+  if (inp.handbrake) ax -= Math.sign(v0) * 4.5;
+  let nv = v0 + ax * dt;
+  const r = resist * dt;
+  nv = Math.abs(nv) <= r ? 0 : nv - Math.sign(nv) * r;
+  if (braking && Math.sign(nv) !== Math.sign(v0)) nv = 0;
+  car.speed = Math.max(-T.max * 0.3, Math.min(T.max, nv));
+  const realAx = (car.speed - v0) / dt;
 
-  const speedFactor = Math.min(1, Math.abs(car.speed) / 8) * (1 - Math.min(0.45, Math.abs(car.speed) / T.max * 0.45));
-  car.steerVis += (inp.steer - car.steerVis) * Math.min(1, dt * 8);
-  car.heading += car.steerVis * T.turn * speedFactor * Math.sign(car.speed) * dt * (inp.handbrake ? 1.6 : 1);
+  // ---- التوجيه ----
+  // المقود يلف بسرعة محدودة ويرجع أسرع، وزاوية العجلات تقل مع السرعة
+  const sRate = Math.abs(inp.steer) < Math.abs(car.steerVis) ? 5 : 3.2;
+  car.steerVis += Math.max(-sRate * dt, Math.min(sRate * dt, inp.steer - car.steerVis));
+  const maxAng = 0.6 * (T.turn / 2.1) / (1 + absV / 16);
+  car.steerAng = car.steerVis * maxAng;
+  let yawT = car.speed * Math.tan(car.steerAng) / wheelbase;
+  const yawGrip = mu / Math.max(absV, 1);                // قصور التوجيه عند تجاوز حد التماسك
+  if (!inp.handbrake) yawT = Math.max(-yawGrip, Math.min(yawGrip, yawT));
+  else yawT *= 1.5;                                       // الخلف ينفلت
+  const yk = inp.handbrake ? 3.5 : 7;
+  car.yawRate += (yawT - car.yawRate) * Math.min(1, dt * yk);
+  // الانزلاق الجانبي يعيد توجيه السيارة جزئياً (تصحيح ذاتي)
+  car.yawRate -= car.slip * 0.04 * dt * Math.sign(car.speed || 1);
+  const dh = car.yawRate * dt;
+  car.heading += dh;
 
-  car.pos.x += Math.sin(car.heading) * car.speed * dt;
-  car.pos.z += Math.cos(car.heading) * car.speed * dt;
-  const before = Math.abs(car.speed);
-  const hit = resolveCircle(car.pos, car.T.wid * 0.62);
-  // نقطة أمامية وخلفية لتصادم أدق
-  const fx = Math.sin(car.heading) * T.len * 0.32, fz = Math.cos(car.heading) * T.len * 0.32;
+  // ---- الانزلاق: السرعة لا تلحق الاتجاه فوراً ----
+  const c = Math.cos(dh), s = Math.sin(dh);
+  const f = car.speed * c + car.slip * s;
+  let l = car.slip * c - car.speed * s;
+  // الإطار المنزلق أقل تماسكاً من الثابت، فالدرفت يستمر قليلاً بعد ترك فرامل اليد
+  const sliding = Math.abs(car.slip) > 3;
+  const grip = inp.handbrake ? 1.3 : car.dead ? 3 : sliding ? (inp.throttle > 0 ? 2.6 : 3.8) : 9;
+  const lost = l * (1 - Math.exp(-grip * dt));
+  l -= lost;
+  car.speed = f - Math.sign(f) * Math.min(Math.abs(f), Math.abs(lost) * 0.35); // الاحتكاك الجانبي يأكل من السرعة
+  car.slip = l;
+  car.skid = Math.max(0, Math.abs(car.slip) - 2.2) + (braking && absV > 14 ? 1.5 : 0) + (inp.handbrake && absV > 6 ? 2 : 0);
+
+  // ---- الحركة ----
+  const sh = Math.sin(car.heading), ch = Math.cos(car.heading);
+  car.pos.x += (sh * car.speed + ch * car.slip) * dt;
+  car.pos.z += (ch * car.speed - sh * car.slip) * dt;
+
+  // ---- التصادم ----
+  const before = Math.hypot(car.speed, car.slip);
+  const hit = resolveCircle(car.pos, T.wid * 0.62);
+  const fx = sh * T.len * 0.32, fz = ch * T.len * 0.32;
   const front = { x: car.pos.x + fx, z: car.pos.z + fz };
   const back = { x: car.pos.x - fx, z: car.pos.z - fz };
-  const h1 = resolveCircle(front, car.T.wid * 0.55);
-  const h2 = resolveCircle(back, car.T.wid * 0.55);
+  const h1 = resolveCircle(front, T.wid * 0.55);
+  const h2 = resolveCircle(back, T.wid * 0.55);
   if (h1) { car.pos.x += front.x - (car.pos.x + fx); car.pos.z += front.z - (car.pos.z + fz); }
   if (h2) { car.pos.x += back.x - (car.pos.x - fx); car.pos.z += back.z - (car.pos.z - fz); }
   let impact = 0;
   if (hit || h1 || h2) {
     const n = hit || h1 || h2;
-    const vx = Math.sin(car.heading) * car.speed, vz = Math.cos(car.heading) * car.speed;
+    const vx = sh * car.speed + ch * car.slip, vz = ch * car.speed - sh * car.slip;
     const into = -(vx * n.x + vz * n.z);
     if (into > 0) {
       impact = into;
-      car.speed *= h1 && car.speed > 0 ? 0.25 : (h2 && car.speed < 0 ? 0.25 : 0.75);
+      // نحذف مركّبة السرعة الداخلة في الجدار ونُبقي الانزلاق على امتداده
+      const rx = vx + n.x * into * 1.15, rz = vz + n.z * into * 1.15;
+      car.speed = (rx * sh + rz * ch) * 0.8;
+      car.slip = (rx * ch - rz * sh) * 0.6;
+      if (h1 || h2) car.yawRate += (h1 ? 1 : -1) * (n.x * ch - n.z * sh) * Math.min(1.5, into * 0.06);
     }
   }
   syncCar(car);
-  // دوران العجلات (للعرض)
+
+  // ---- حركة الهيكل (تمايل وغطس) ----
+  const latAcc = car.speed * car.yawRate;
+  springTo(car, 'visPitch', Math.max(-0.07, Math.min(0.07, -realAx * 0.0055)), dt);
+  springTo(car, 'visRoll', Math.max(-0.075, Math.min(0.06, latAcc * 0.006)), dt, 60, 8);
+
+  // ---- العجلات ----
+  const spin = inp.handbrake ? 0 : car.speed * dt / 0.34;
   if (car.wheels) {
-    for (const w of car.wheels) w.rotation.x += car.speed * dt * 2.4;
-    for (const w of car.frontWheels) w.rotation.y = car.steerVis * 0.45;
-  } else car.mesh.children.forEach((c) => { if (c.geometry === wheelGeo) c.rotation.x += car.speed * dt * 2.4; });
+    for (const w of car.wheels) w.rotation.x += car.frontWheels.includes(w) ? car.speed * dt / 0.34 : spin;
+    for (const w of car.frontWheels) w.rotation.y = car.steerAng * 1.1;
+  } else car.mesh.children.forEach((ch2) => { if (ch2.geometry === wheelGeo) ch2.rotation.x += car.speed * dt / 0.34; });
   return before > 3 ? impact : 0;
 }
 
@@ -292,6 +387,7 @@ function addSaudiOutfit(p, torso, head, skin) {
 
 export function animatePed(p, dt) {
   const m = p.parts;
+  if (m.rig) { if (!p.dead) animateRig(p, dt); return; }
   if (p.dead) {
     p.deadT += dt;
     m.body.rotation.x = Math.min(Math.PI / 2, m.body.rotation.x + dt * 6);
@@ -316,54 +412,30 @@ export function loadCharacter(url, height = 1.85) {
       let src = null;
       gltf.scene.traverse((o) => { if (o.isMesh && !src) src = o; });
       if (!src) return reject(new Error('no mesh'));
-      const geo = src.geometry.index ? src.geometry.toNonIndexed() : src.geometry;
+      // نطبّع الإحداثيات (الطول من -1 إلى 1) ونبني هيكلاً عظمياً بأوزان جلد ناعمة
+      const geo = src.geometry.clone();
       geo.computeBoundingBox();
-      const bb = geo.boundingBox, mh = bb.max.y - bb.min.y, cy0 = (bb.max.y + bb.min.y) / 2;
-      // إحداثيات مُطبَّعة: الطول من -1 إلى 1 (نفس مقاييس النموذج الأصلي)
-      const k = 2 / mh;
-      const pos = geo.attributes.position, col = geo.attributes.color;
-      const pivots = { body: [0, 0], armR: [-0.3, 0.42], armL: [0.3, 0.42], legR: [-0.13, -0.17], legL: [0.13, -0.17] };
-      const buckets = { body: [], armR: [], armL: [], legR: [], legL: [] };
-      const cbuckets = { body: [], armR: [], armL: [], legR: [], legL: [] };
-      for (let t = 0; t < pos.count; t += 3) {
-        let cx = 0, cy = 0;
-        for (let v = 0; v < 3; v++) { cx += pos.getX(t + v); cy += (pos.getY(t + v) - cy0) * k; }
-        cx = cx * k / 3; cy /= 3;
-        let part = 'body';
-        if (cy > -0.2 && cy < 0.42 && Math.abs(cx) > 0.25 + Math.max(0, cy - 0.25) * 0.5) part = cx < 0 ? 'armR' : 'armL';
-        else if (cy < -0.2) part = cx < 0 ? 'legR' : 'legL';
-        const [px, py] = pivots[part];
-        for (let v = 0; v < 3; v++) {
-          buckets[part].push(pos.getX(t + v) * k - px, (pos.getY(t + v) - cy0) * k - py, pos.getZ(t + v) * k);
-          if (col) cbuckets[part].push(col.getX(t + v), col.getY(t + v), col.getZ(t + v));
-        }
-      }
+      const bb = geo.boundingBox, k = 2 / (bb.max.y - bb.min.y), cy0 = (bb.max.y + bb.min.y) / 2;
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) pos.setXYZ(i, pos.getX(i) * k, (pos.getY(i) - cy0) * k, pos.getZ(i) * k);
+      geo.deleteAttribute('normal'); geo.computeVertexNormals();
       const mat = src.material;
       mat.metalness = 0; mat.roughness = 0.9;
-      if (col) mat.vertexColors = true;
+      if (geo.attributes.color) mat.vertexColors = true;
+      const rig = buildRig(geo, mat);
       const g = new THREE.Group(), body = new THREE.Group(), model = new THREE.Group();
       g.add(body); body.add(model);
       const s = height / 2;
       model.scale.setScalar(s); model.position.y = s;
-      const parts = { group: g, body };
-      for (const name of Object.keys(buckets)) {
-        const bg = new THREE.BufferGeometry();
-        bg.setAttribute('position', new THREE.Float32BufferAttribute(buckets[name], 3));
-        if (col) bg.setAttribute('color', new THREE.Float32BufferAttribute(cbuckets[name], 3));
-        bg.computeVertexNormals();
-        const mesh = new THREE.Mesh(bg, mat); mesh.castShadow = true;
-        const pivot = new THREE.Group(); pivot.position.set(pivots[name][0], pivots[name][1], 0);
-        pivot.add(mesh); model.add(pivot);
-        parts[name] = pivot;
-      }
-      // الذراع اليمنى (جهة -X) مائلة للخارج؛ زاوية تعديلها عند التصويب
-      parts.armR.userData.aimZ = 0.45;
+      model.add(rig.mesh);
+      const parts = { group: g, body, model, rig, scale: s };
+      // المسدس في اليد اليمنى على امتداد الساعد
       const gun = new THREE.Group();
-      const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.26, 0.08), gunMat); barrel.position.y = -0.08;
-      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.07, 0.13), gunMat); grip.position.set(0, 0.02, -0.06);
+      const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.26, 0.08), gunMat); barrel.position.y = -0.1;
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.07, 0.13), gunMat); grip.position.set(0, -0.02, -0.07);
       gun.add(barrel, grip);
-      gun.position.set(-0.27, -0.6, 0.05); gun.rotation.z = -0.45;
-      parts.armR.add(gun); parts.gun = gun;
+      gun.position.set(-0.03, -0.07, 0.02);
+      rig.bones.handR.add(gun); parts.gun = gun;
       resolve(parts);
     };
     // الملف محفوظ كـ JSON فيه GLB بترميز base64 (لأن بعض الاستضافات لا تخدم .glb)
